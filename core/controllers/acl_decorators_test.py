@@ -922,6 +922,17 @@ class PlayExplorationAsLoggedInUserTests(test_utils.GenericTestBase):
             )
         self.logout()
 
+    def test_guest_cannot_access_exploration(self) -> None:
+        """Tests that a logged-out user cannot play an exploration."""
+        with self.swap(self, 'testapp', self.mock_testapp):
+            response = self.get_json(
+                '/mock_play_exploration/%s' % self.published_exp_id,
+                expected_status_int=401,
+            )
+        self.assertEqual(
+            response['error'], 'You must be logged in to access this resource.'
+        )
+
 
 class PlayCollectionDecoratorTests(test_utils.GenericTestBase):
     """Tests for play collection decorator."""
@@ -4165,6 +4176,25 @@ class DecoratorForAcceptingSuggestionTests(test_utils.GenericTestBase):
                 {'target_id': target_id, 'suggestion_id': suggestion_id}
             )
 
+    class MockRestrictedHandler(
+        base.BaseHandler[Dict[str, str], Dict[str, str]]
+    ):
+        GET_HANDLER_ERROR_RETURN_TYPE = feconf.HANDLER_TYPE_JSON
+        URL_PATH_ARGS_SCHEMAS = {
+            'suggestion_id': {'schema': {'type': 'basestring'}},
+            'target_id': {'schema': {'type': 'basestring'}},
+        }
+        HANDLER_ARGS_SCHEMAS: Dict[str, Dict[str, str]] = {'GET': {}}
+
+        @acl_decorators.get_decorator_for_accepting_suggestion(
+            acl_decorators.can_edit_exploration
+        )
+        def get(self, target_id: str, suggestion_id: str) -> None:
+            """Handles GET requests."""
+            self.render_json(
+                {'target_id': target_id, 'suggestion_id': suggestion_id}
+            )
+
     def setUp(self) -> None:
         super().setUp()
         self.signup(self.AUTHOR_EMAIL, self.AUTHOR_USERNAME)
@@ -4182,7 +4212,12 @@ class DecoratorForAcceptingSuggestionTests(test_utils.GenericTestBase):
                     webapp2.Route(
                         '/mock_accept_suggestion/<target_id>/<suggestion_id>',
                         self.MockHandler,
-                    )
+                    ),
+                    webapp2.Route(
+                        '/mock_accept_restricted_suggestion/'
+                        '<target_id>/<suggestion_id>',
+                        self.MockRestrictedHandler,
+                    ),
                 ],
                 debug=feconf.DEBUG,
             )
@@ -4353,6 +4388,40 @@ class DecoratorForAcceptingSuggestionTests(test_utils.GenericTestBase):
                 % (self.EXPLORATION_ID, 'invalid.suggestion.id'),
                 expected_status_int=404,
             )
+
+    def test_user_without_translation_review_rights_cannot_accept_suggestion(
+        self,
+    ) -> None:
+        """Tests fallback denies translation suggestion without rights."""
+        self.login(self.VIEWER_EMAIL)
+        with self.swap(self, 'testapp', self.mock_testapp):
+            response = self.get_json(
+                '/mock_accept_restricted_suggestion/%s/%s'
+                % (self.EXPLORATION_ID, self.suggestion_id_2),
+                expected_status_int=401,
+            )
+        self.assertEqual(
+            response['error'],
+            'You do not have credentials to edit this exploration.',
+        )
+        self.logout()
+
+    def test_user_without_question_review_rights_cannot_accept_suggestion(
+        self,
+    ) -> None:
+        """Tests fallback denies question suggestion without rights."""
+        self.login(self.VIEWER_EMAIL)
+        with self.swap(self, 'testapp', self.mock_testapp):
+            response = self.get_json(
+                '/mock_accept_restricted_suggestion/%s/%s'
+                % (self.EXPLORATION_ID, self.suggestion_id_3),
+                expected_status_int=401,
+            )
+        self.assertEqual(
+            response['error'],
+            'You do not have credentials to edit this exploration.',
+        )
+        self.logout()
 
 
 class ViewReviewableSuggestionsTests(test_utils.GenericTestBase):
@@ -5764,6 +5833,40 @@ class StoryViewerAsLoggedInUserTests(test_utils.GenericTestBase):
                 expected_status_int=404,
             )
 
+    def test_guest_cannot_access_story(self) -> None:
+        """Tests that a logged-out user cannot access the story viewer."""
+        self.logout()
+        with self.swap(self, 'testapp', self.mock_testapp):
+            response = self.get_json(
+                '/mock_story_data/staging/topic/%s' % self.story_url_fragment,
+                expected_status_int=401,
+            )
+        self.assertEqual(
+            response['error'], 'You must be logged in to access this resource.'
+        )
+
+    def test_user_can_access_story_in_topic_with_multiple_stories(self) -> None:
+        """Tests story access when topic contains another story reference."""
+        other_story_id = story_services.get_new_story_id()
+        self.save_new_story(
+            other_story_id,
+            self.admin_id,
+            self.topic_id,
+            url_fragment='other-story-frag',
+        )
+        topic_services.add_canonical_story(
+            self.admin_id, self.topic_id, other_story_id
+        )
+        topic_services.publish_topic(self.topic_id, self.admin_id)
+        topic_services.publish_story(
+            self.topic_id, self.story_id, self.admin_id
+        )
+        with self.swap(self, 'testapp', self.mock_testapp):
+            self.get_json(
+                '/mock_story_data/staging/topic/%s' % self.story_url_fragment,
+                expected_status_int=200,
+            )
+
 
 class StoryViewerTests(test_utils.GenericTestBase):
     """Tests for decorator can_access_story_viewer_page."""
@@ -5977,6 +6080,28 @@ class StoryViewerTests(test_utils.GenericTestBase):
             self.get_json(
                 '/mock_story_data/staging/topic/story-no-topic-guest',
                 expected_status_int=404,
+            )
+
+    def test_can_access_story_in_topic_with_multiple_stories(self) -> None:
+        """Tests story access when topic contains another story reference."""
+        other_story_id = story_services.get_new_story_id()
+        self.save_new_story(
+            other_story_id,
+            self.admin_id,
+            self.topic_id,
+            url_fragment='other-story-frag',
+        )
+        topic_services.add_canonical_story(
+            self.admin_id, self.topic_id, other_story_id
+        )
+        topic_services.publish_topic(self.topic_id, self.admin_id)
+        topic_services.publish_story(
+            self.topic_id, self.story_id, self.admin_id
+        )
+        with self.swap(self, 'testapp', self.mock_testapp):
+            self.get_json(
+                '/mock_story_data/staging/topic/%s' % self.story_url_fragment,
+                expected_status_int=200,
             )
 
 
@@ -7199,6 +7324,33 @@ class EditQuestionDecoratorTests(test_utils.GenericTestBase):
         self.assertEqual(response['error'], error_msg)
         self.logout()
 
+    def test_topic_manager_cannot_edit_question_with_unlinked_skills(
+        self,
+    ) -> None:
+        """Tests topic manager cannot edit question for unlinked skills."""
+        self.save_new_skill('skill_2', self.admin_id)
+        self.save_new_topic(
+            topic_id='unlinked_topic',
+            owner_id=self.admin_id,
+            name='unlinked_topic',
+            abbreviated_name='unlinked_topic',
+            url_fragment='unlinked-topic',
+            uncategorized_skill_ids=['skill_2'],
+        )
+        self.set_topic_managers([self.user_b], 'unlinked_topic')
+        self.login(self.user_b_email)
+        user_id_b = self.get_user_id_from_email(self.user_b_email)
+        with self.swap(self, 'testapp', self.mock_testapp):
+            response = self.get_json(
+                '/mock_edit_question/%s' % self.question_id,
+                expected_status_int=401,
+            )
+        error_msg = (
+            '%s does not have enough rights to edit the question.' % user_id_b
+        )
+        self.assertEqual(response['error'], error_msg)
+        self.logout()
+
 
 class ViewQuestionEditorDecoratorTests(test_utils.GenericTestBase):
     """Tests the decorator can_view_question_editor."""
@@ -8407,6 +8559,25 @@ class DecoratorForUpdatingSuggestionTests(test_utils.GenericTestBase):
                 expected_status_int=400,
             )
         self.assertEqual(response['error'], 'Invalid suggestion type.')
+        self.logout()
+
+    def test_unsupported_suggestion_type_cannot_be_updated(self) -> None:
+        """Tests suggestion type not matching reviewer checks is denied."""
+        self.login(self.en_language_reviewer)
+        suggestion_types_swap = self.swap(
+            feconf,
+            'CONTRIBUTOR_DASHBOARD_SUGGESTION_TYPES',
+            [feconf.SUGGESTION_TYPE_EDIT_STATE_CONTENT],
+        )
+        testapp_swap = self.swap(self, 'testapp', self.mock_testapp)
+        with suggestion_types_swap, testapp_swap:
+            response = self.get_json(
+                '/mock/%s' % self.edit_state_suggestion_id,
+                expected_status_int=401,
+            )
+        self.assertEqual(
+            response['error'], 'You are not allowed to update the suggestion.'
+        )
         self.logout()
 
 
